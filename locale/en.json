@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Floating chat window",
+    "description": "Draggable floating chat window overlay for DSH using isolated draft sessions with only web_search and web_fetch tools. Supports tabs, history, per-tab model selection, image paste, @ file references, / skills, and font-size controls."
+  }
+}

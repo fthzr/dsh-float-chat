@@ -29,7 +29,7 @@ DeepSeek Harness（DSH）本地插件：在主界面之上提供一个可拖拽�
 
 ## 环境
 
-- 在 macOS 版 DeepSeek Harness 0.1.7-rc.2 上实测通过。
+- 在 macOS 版 DeepSeek Harness `0.1.7-rc.2` 上实测通过；当前已在 `0.4.0-rc.2` 上正常挂载（`engines.dsh`: `>=0.1.7-rc.2`）。
 - 使用 Node.js 内置模块，没有第三方 npm 依赖。
 
 ## 安装
@@ -85,7 +85,9 @@ DeepSeek Harness（DSH）本地插件：在主界面之上提供一个可拖拽�
 - `cordis.patch.yml`：bundle 挂载条目
 - `index.js`：宿主部分，负责草稿会话、文件与技能注入、状态保存
 - `client.js`：浏览器界面部分，负责悬浮窗、标签、历史、输入补全
+- `locale/`：中英文插件名称与简介
 - `icon.svg`：插件图标
+- `LICENSE`：MIT 许可证
 
 ## 数据位置
 
@@ -105,3 +107,7 @@ DeepSeek Harness（DSH）本地插件：在主界面之上提供一个可拖拽�
 ## 反馈
 
 欢迎提交 Issue 或 Pull Request。
+
+## 许可证
+
+MIT
