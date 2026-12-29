@@ -10,7 +10,11 @@ const ROUTE = '/plugins/draft-window/api'
 const PRESET_ID = 'standard'
 const ALLOWED_TOOLS = ['web_search', 'web_fetch']
 const FALLBACK_SELECTION = { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'max' }
-const MAX_BODY_BYTES = 256 * 1024
+const MAX_BODY_BYTES = 80 * 1024 * 1024
+const MAX_IMAGE_COUNT = 8
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_MESSAGE_IMAGE_BYTES = 40 * 1024 * 1024
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const MAX_TEXT = 60000
 const MAX_TOOL_TEXT = 4000
 const MAX_ITEMS = 200
@@ -137,6 +141,59 @@ function deriveTitle(text) {
   const line = String(text).split(/\r?\n/).map((part) => part.trim()).find(Boolean) || ''
   if (!line) return ''
   return line.length > 16 ? line.slice(0, 16) + '…' : line
+}
+
+function normalizeImageParts(input) {
+  if (input === undefined || input === null) return []
+  if (!Array.isArray(input)) throw httpError(400, 'BAD_IMAGES', '图片数据格式不对')
+  if (input.length === 0) return []
+  if (input.length > MAX_IMAGE_COUNT) throw httpError(400, 'TOO_MANY_IMAGES', '一条消息最多附带 ' + MAX_IMAGE_COUNT + ' 张图片')
+  const parts = []
+  let totalBytes = 0
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') throw httpError(400, 'BAD_IMAGES', '图片数据格式不对')
+    let mediaType = typeof raw.mediaType === 'string' ? raw.mediaType.toLowerCase() : ''
+    if (mediaType === 'image/jpg') mediaType = 'image/jpeg'
+    if (!IMAGE_TYPES.has(mediaType)) throw httpError(400, 'BAD_IMAGE_TYPE', '只支持 PNG / JPEG / WebP / GIF 图片')
+    const data = typeof raw.data === 'string' ? raw.data.trim() : ''
+    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+      throw httpError(400, 'BAD_IMAGE_DATA', '图片数据不是合法的 base64')
+    }
+    const bytes = Buffer.from(data, 'base64').length
+    if (bytes <= 0) throw httpError(400, 'BAD_IMAGE_DATA', '图片数据为空')
+    if (bytes > MAX_IMAGE_BYTES) throw httpError(413, 'IMAGE_TOO_LARGE', '单张图片不能超过 ' + Math.round(MAX_IMAGE_BYTES / 1024 / 1024) + 'MB')
+    totalBytes += bytes
+    if (totalBytes > MAX_MESSAGE_IMAGE_BYTES) {
+      throw httpError(413, 'IMAGES_TOO_LARGE', '一条消息里的图片总大小不能超过 ' + Math.round(MAX_MESSAGE_IMAGE_BYTES / 1024 / 1024) + 'MB')
+    }
+    const part = { type: 'image', mediaType, data }
+    if (typeof raw.name === 'string' && raw.name.trim()) part.name = raw.name.trim().slice(0, 120)
+    parts.push(part)
+  }
+  return parts
+}
+
+function imagesFromContent(content) {
+  if (!Array.isArray(content)) return []
+  const refs = []
+  for (const block of content) {
+    if (block && block.type === 'image' && block.attachment && typeof block.attachment === 'object') refs.push(block.attachment)
+  }
+  return refs
+}
+
+async function checkImageModelSupport(selection) {
+  if (!selection || !selection.provider || !selection.model) return
+  let info = null
+  try {
+    info = await runtime.ctx.llm.resolveModelInfo(selection.provider, selection.model)
+  } catch {
+    return
+  }
+  const mods = info && info.inputModalities
+  if (Array.isArray(mods) && !mods.includes('image')) {
+    throw httpError(400, 'IMAGE_NOT_SUPPORTED', '当前模型不支持图片输入，请换一个支持图片的模型再发')
+  }
 }
 
 function sendJson(res, status, payload) {
@@ -1075,8 +1132,11 @@ function applyEvent(rt, event, replay) {
     const source = event.data && event.data.source
     if (!source || source.kind !== 'user') return
     const text = textOf(event.data.content)
-    if (!text) return
-    pushItem(rt, { kind: 'user', id: event.data.id || ('user:' + String(event.seq || rt.version)), text: truncate(text, MAX_TEXT) })
+    const imageRefs = imagesFromContent(event.data.content)
+    if (!text && imageRefs.length === 0) return
+    const item = { kind: 'user', id: event.data.id || ('user:' + String(event.seq || rt.version)), text: truncate(text, MAX_TEXT) }
+    if (imageRefs.length > 0) item.images = imageRefs
+    pushItem(rt, item)
     return
   }
   if (type === 'assistant/message') {
@@ -1472,7 +1532,8 @@ async function collapseWindow() {
 
 async function sendMessage(record, rt, body) {
   const text = typeof body.text === 'string' ? body.text.trim() : ''
-  if (!text) throw httpError(400, 'EMPTY', '先说点什么再发送')
+  const imageParts = normalizeImageParts(body.images)
+  if (!text && imageParts.length === 0) throw httpError(400, 'EMPTY', '先说点什么或添加图片再发送')
   if (rt.busy) throw httpError(409, 'BUSY', '上一条还在发送中')
   rt.busy = true
   try {
@@ -1480,6 +1541,25 @@ async function sendMessage(record, rt, body) {
     if (!rt.attached || !rt.agent) throw httpError(503, 'NOT_READY', rt.error || '会话还没准备好')
     const mainCwd = resolveMainCwd(body.mainSessionId)
     if (mainCwd) rt.lastMainCwd = mainCwd
+
+    // 0. Images: check model support, then admit them into durable attachment refs
+    let admittedContent = null
+    if (imageParts.length > 0) {
+      const selection = normalizeSelection(record.selection) || rt.selectionState.current || defaultSelection()
+      await checkImageModelSupport(selection)
+      const attachments = typeof runtime.ctx.get === 'function' ? runtime.ctx.get('attachments') : undefined
+      if (!attachments || typeof attachments.admitPromptContent !== 'function') {
+        throw httpError(500, 'ATTACHMENTS_UNAVAILABLE', '当前宿主不支持图片附件')
+      }
+      const parts = []
+      if (text) parts.push({ type: 'text', text })
+      for (const part of imageParts) parts.push(part)
+      try {
+        admittedContent = await attachments.admitPromptContent(parts)
+      } catch (error) {
+        throw httpError(400, 'IMAGE_REJECTED', '图片无法发送：' + messageOf(error))
+      }
+    }
 
     // 1. Validate /skill gestures and activate them for this tab only
     const skillCandidates = extractSkillGestures(text)
@@ -1521,12 +1601,17 @@ async function sendMessage(record, rt, body) {
     }
 
     const first = rt.items.every((item) => item.kind !== 'user')
-    const label = deriveTitle(text)
+    const label = deriveTitle(text) || (imageParts.length > 0 ? '图片' : '')
     if (first && label) record.title = label
     record.hasMessages = true
     record.updatedAt = Date.now()
     saveSoon()
-    pushItem(rt, { kind: 'user', id: 'local:' + randomUUID(), text: truncate(text, MAX_TEXT) })
+    const userItem = { kind: 'user', id: 'local:' + randomUUID(), text: truncate(text, MAX_TEXT) }
+    const imageRefs = admittedContent
+      ? admittedContent.filter((part) => part && part.type === 'image' && part.attachment).map((part) => part.attachment)
+      : []
+    if (imageRefs.length > 0) userItem.images = imageRefs
+    pushItem(rt, userItem)
     if (newlyActivated.length > 0) {
       pushItem(rt, {
         kind: 'notice',
@@ -1554,7 +1639,7 @@ async function sendMessage(record, rt, body) {
     const message = {
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text }],
+      content: admittedContent || [{ type: 'text', text }],
       source: { kind: 'user', rpcId: randomUUID() },
     }
     rt.agent.followup(message)
@@ -1670,11 +1755,31 @@ async function getModelCatalog() {
   return { groups }
 }
 
+async function readAttachmentImage(body) {
+  const ref = body && body.ref
+  if (!ref || typeof ref !== 'object' || typeof ref.attachmentId !== 'string' || typeof ref.mediaType !== 'string') {
+    throw httpError(400, 'BAD_IMAGE_REF', '缺少图片引用')
+  }
+  const attachments = typeof runtime.ctx.get === 'function' ? runtime.ctx.get('attachments') : undefined
+  if (!attachments || typeof attachments.readImage !== 'function') {
+    throw httpError(503, 'ATTACHMENTS_UNAVAILABLE', '当前宿主不支持读取图片')
+  }
+  try {
+    const stored = await attachments.readImage(ref)
+    const data = stored && stored.data ? stored.data : null
+    if (!data) throw new Error('empty image data')
+    return { mediaType: ref.mediaType, dataUrl: 'data:' + ref.mediaType + ';base64,' + Buffer.from(data).toString('base64') }
+  } catch (error) {
+    throw httpError(404, 'IMAGE_NOT_FOUND', '读取图片失败：' + messageOf(error))
+  }
+}
+
 async function handleAction(body) {
   const action = body.action
   if (action === 'page') return pageState()
   if (action === 'models') return getModelCatalog()
   if (action === 'files') return listFilesForQuery(body)
+  if (action === 'image') return readAttachmentImage(body)
   if (action === 'create') {
     await createDraft(body)
     return pageState()

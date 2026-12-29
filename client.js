@@ -11,6 +11,11 @@ window.__ModuleLoader__.load({
     var FONT_MIN = 11
     var FONT_MAX = 18
     var FONT_DEFAULT = 13
+    var IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
+    var IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif'
+    var MAX_IMAGES = 8
+    var MAX_IMAGE_BYTES = 20 * 1024 * 1024
+    var MAX_TOTAL_IMAGE_BYTES = 40 * 1024 * 1024
 
     // shared between the sidebar entry button and the overlay
     var controller = {
@@ -58,6 +63,66 @@ window.__ModuleLoader__.load({
           var message = data && data.error && typeof data.error.message === 'string' ? data.error.message : ('请求失败（HTTP ' + response.status + '）')
           throw new Error(message)
         })
+      })
+    }
+
+    function normalizeImageType(type) {
+      var t = String(type || '').toLowerCase()
+      if (t === 'image/jpg') return 'image/jpeg'
+      return IMAGE_TYPES[t] ? t : ''
+    }
+
+    function extensionOf(mediaType) {
+      var t = normalizeImageType(mediaType)
+      if (t === 'image/jpeg') return 'jpg'
+      if (t === 'image/webp') return 'webp'
+      if (t === 'image/gif') return 'gif'
+      return 'png'
+    }
+
+    function getPastedImageFiles(event) {
+      var cd = event && event.clipboardData
+      var files = []
+      if (!cd) return files
+      if (cd.items && cd.items.length > 0) {
+        for (var i = 0; i < cd.items.length; i++) {
+          var item = cd.items[i]
+          if (item && item.kind === 'file' && typeof item.type === 'string' && item.type.indexOf('image/') === 0) {
+            var f = item.getAsFile ? item.getAsFile() : null
+            if (f) files.push(f)
+          }
+        }
+      }
+      if (files.length === 0 && cd.files && cd.files.length > 0) {
+        for (var j = 0; j < cd.files.length; j++) {
+          var file = cd.files[j]
+          if (file && typeof file.type === 'string' && file.type.indexOf('image/') === 0) files.push(file)
+        }
+      }
+      return files
+    }
+
+    function readImageFile(file) {
+      return new Promise(function (resolve, reject) {
+        var mediaType = normalizeImageType(file && file.type)
+        if (!mediaType) { reject(new Error('只支持 PNG / JPEG / WebP / GIF 图片')); return }
+        if (file.size > MAX_IMAGE_BYTES) { reject(new Error('单张图片不能超过 ' + Math.round(MAX_IMAGE_BYTES / 1024 / 1024) + 'MB')); return }
+        var reader = new FileReader()
+        reader.onerror = function () { reject(new Error('读取图片失败')) }
+        reader.onload = function () {
+          var result = typeof reader.result === 'string' ? reader.result : ''
+          var comma = result.indexOf(',')
+          if (comma < 0) { reject(new Error('读取图片失败')); return }
+          resolve({
+            id: 'img-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+            name: String(file.name || ('clipboard.' + (IMAGE_TYPES[mediaType] || 'png'))).slice(0, 120),
+            mediaType: mediaType,
+            data: result.slice(comma + 1),
+            size: file.size,
+            dataUrl: result,
+          })
+        }
+        reader.readAsDataURL(file)
       })
     }
 
@@ -234,6 +299,8 @@ window.__ModuleLoader__.load({
       if (name === 'plus') return h('svg', base, h('path', { d: 'M12 5v14' }), h('path', { d: 'M5 12h14' }))
       if (name === 'file') return h('svg', base, h('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }), h('polyline', { points: '14 2 14 8 20 8' }))
       if (name === 'folder') return h('svg', base, h('path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }))
+      if (name === 'image') return h('svg', base, h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }), h('circle', { cx: 8.5, cy: 8.5, r: 1.5 }), h('polyline', { points: '21 15 16 10 5 21' }))
+      if (name === 'clipboard') return h('svg', base, h('path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }), h('rect', { x: 8, y: 2, width: 8, height: 4, rx: 1 }))
       return null
     }
 
@@ -284,6 +351,11 @@ window.__ModuleLoader__.load({
       '.dw-empty-icon{display:flex;justify-content:center;margin-bottom:8px;opacity:.8;}',
       '.dw-empty-title{font-size:13px;font-weight:600;color:var(--dw-fg);margin-bottom:4px;}',
       '.dw-msg-user{align-self:flex-end;max-width:86%;background:var(--dw-chip);color:var(--dw-chip-fg);border-radius:12px 12px 4px 12px;padding:7px 11px;white-space:pre-wrap;word-break:break-word;line-height:1.55;}',
+      '.dw-msg-imgs{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:4px;}',
+      '.dw-msg-user .dw-msg-imgs:last-child{margin-bottom:0;}',
+      '.dw-msg-img{display:block;max-width:100%;max-height:160px;border-radius:8px;object-fit:contain;background:rgba(127,127,127,.12);}',
+      '.dw-msg-imgload{display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:8px;background:rgba(127,127,127,.12);}',
+      '.dw-msg-imgfail{font-size:11px;color:var(--dw-sub);}',
       '.dw-msg-assistant{align-self:stretch;position:relative;}',
       '.dw-msg-text{white-space:pre-wrap;word-break:break-word;line-height:1.62;padding:0 2px;}',
       '.dw-cursor{display:inline-block;width:7px;height:14px;background:var(--dw-accent);margin-left:2px;vertical-align:-2px;animation:dw-blink 1s steps(2,start) infinite;}',
@@ -320,10 +392,21 @@ window.__ModuleLoader__.load({
       '.dw-ac-item-desc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;color:var(--dw-sub);}',
       '.dw-ac-badge{flex:0 0 auto;font-size:10px;padding:1px 5px;border-radius:999px;background:var(--dw-chip);color:var(--dw-chip-fg);}',
       '.dw-ac-empty{padding:10px 10px;font-size:11.5px;color:var(--dw-sub);text-align:center;}',
-      '.dw-compose{display:flex;align-items:flex-end;gap:6px;border:1px solid var(--dw-border);border-radius:12px;padding:6px 6px 6px 10px;background:var(--dw-bg);}',
+      '.dw-compose{position:relative;display:flex;align-items:flex-end;gap:6px;border:1px solid var(--dw-border);border-radius:12px;padding:6px 6px 6px 8px;background:var(--dw-bg);}',
       '.dw-compose:focus-within{border-color:var(--dw-accent);box-shadow:0 0 0 3px var(--dw-focus);}',
       '.dw-input{flex:1 1 auto;min-width:0;border:none;outline:none;resize:none;background:transparent;color:var(--dw-fg);font:inherit;font-size:12.5px;line-height:1.5;padding:4px 2px;max-height:150px;overflow-y:auto;display:block;}',
       '.dw-input::placeholder{color:var(--dw-sub);}',
+      '.dw-attachbar{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 7px;}',
+      '.dw-attach-item{position:relative;display:inline-flex;flex:0 0 auto;}',
+      '.dw-attach-thumb{display:block;width:48px;height:48px;object-fit:cover;border-radius:8px;border:1px solid var(--dw-border);background:var(--dw-bg2);}',
+      '.dw-attach-x{position:absolute;top:-5px;right:-5px;width:16px;height:16px;border:none;border-radius:50%;background:rgba(31,35,40,.88);color:#fff;display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.25);}',
+      '.dw-attach-x:hover{background:rgba(180,35,24,.95);}',
+      '.dw-imgbtn{width:28px;height:28px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:transparent;color:var(--dw-sub);cursor:pointer;padding:0;}',
+      '.dw-imgbtn:hover{background:var(--dw-hover);color:var(--dw-fg);}',
+      '.dw-imgbtn:disabled{opacity:.38;cursor:default;}',
+      '.dw-imgmenu{position:absolute;left:0;bottom:calc(100% + 6px);min-width:186px;background:var(--dw-bg);border:1px solid var(--dw-border);border-radius:10px;box-shadow:var(--dw-shadow);padding:4px;z-index:36;display:flex;flex-direction:column;gap:2px;}',
+      '.dw-imgmenu-item{width:100%;display:flex;align-items:center;gap:7px;border:none;border-radius:7px;background:transparent;color:var(--dw-fg);font:inherit;font-size:12px;padding:7px 9px;cursor:pointer;text-align:left;}',
+      '.dw-imgmenu-item:hover{background:var(--dw-hover);}',
       '.dw-sendbtn{width:28px;height:28px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:50%;background:var(--dw-accent);color:#fff;cursor:pointer;padding:0;}',
       '.dw-sendbtn:hover{background:var(--dw-accent-2);}',
       '.dw-sendbtn:disabled{opacity:.38;cursor:default;}',
@@ -380,6 +463,50 @@ window.__ModuleLoader__.load({
     // message list
     // -----------------------------------------------------------------------
 
+    var imageCache = {}
+
+    function imageKeyOf(ref) {
+      return ref && typeof ref.attachmentId === 'string' ? ref.attachmentId : ''
+    }
+
+    function MessageImage(props) {
+      var ref = props.imageRef
+      var key = imageKeyOf(ref)
+      var urlPair = React.useState(key ? (imageCache[key] || null) : null)
+      var url = urlPair[0]
+      var setUrl = urlPair[1]
+      var failPair = React.useState(false)
+      var failed = failPair[0]
+      var setFailed = failPair[1]
+      React.useEffect(function () {
+        if (!key || url || failed) return
+        var alive = true
+        apiCall('image', { ref: ref }).then(function (value) {
+          if (!alive) return
+          if (value && typeof value.dataUrl === 'string') {
+            imageCache[key] = value.dataUrl
+            setUrl(value.dataUrl)
+          } else {
+            setFailed(true)
+          }
+        }).catch(function () {
+          if (alive) setFailed(true)
+        })
+        return function () { alive = false }
+      }, [key])
+      if (!key || failed) return h('span', { className: 'dw-msg-imgfail' }, '[图片无法显示]')
+      if (!url) return h('span', { className: 'dw-msg-imgload' }, h('span', { className: 'dw-spin' }))
+      return h('img', { className: 'dw-msg-img', src: url, alt: (ref && ref.name) || '图片', title: (ref && ref.name) || '' })
+    }
+
+    function MessageImages(props) {
+      var list = props.images || []
+      if (list.length === 0) return null
+      return h('div', { className: 'dw-msg-imgs' }, list.map(function (image, index) {
+        return h(MessageImage, { key: imageKeyOf(image) || ('img' + index), imageRef: image })
+      }))
+    }
+
     function MessageList(props) {
       var win = props.win
       var listRef = React.useRef(null)
@@ -414,7 +541,11 @@ window.__ModuleLoader__.load({
       items.forEach(function (item, index) {
         if (!item) return
         if (item.kind === 'user') {
-          children.push(h('div', { key: item.id || ('u' + index), className: 'dw-msg-user' }, item.text))
+          var hasImages = Array.isArray(item.images) && item.images.length > 0
+          children.push(h('div', { key: item.id || ('u' + index), className: 'dw-msg-user' },
+            hasImages ? h(MessageImages, { images: item.images }) : null,
+            item.text ? item.text : null
+          ))
         } else if (item.kind === 'assistant') {
           children.push(h('div', { key: item.id || ('a' + index), className: 'dw-msg-assistant' },
             h('div', { className: 'dw-msg-text' }, item.text),
@@ -644,8 +775,11 @@ window.__ModuleLoader__.load({
       var ui = props.ui || {}
       var draft = props.draft || ''
       var handlers = props.handlers
+      var images = Array.isArray(props.images) ? props.images : []
       var dragRef = React.useRef(null)
       var taRef = React.useRef(null)
+      var fileRef = React.useRef(null)
+      var imgMenuRef = React.useRef(null)
       var acRef = React.useRef(null)
       var acSeqRef = React.useRef(0)
       var acTimerRef = React.useRef(null)
@@ -656,6 +790,9 @@ window.__ModuleLoader__.load({
       var acIdxPair = React.useState(0)
       var acIdx = acIdxPair[0]
       var setAcIdx = acIdxPair[1]
+      var imgMenuPair = React.useState(false)
+      var imgMenuOpen = imgMenuPair[0]
+      var setImgMenuOpen = imgMenuPair[1]
 
       function closeAc(dismissKey) {
         if (acTimerRef.current) { clearTimeout(acTimerRef.current); acTimerRef.current = null }
@@ -747,7 +884,33 @@ window.__ModuleLoader__.load({
 
       React.useEffect(function () {
         closeAc(null)
+        setImgMenuOpen(false)
       }, [win ? win.id : ''])
+
+      React.useEffect(function () {
+        if (!imgMenuOpen) return
+        function onDown(event) {
+          var el = imgMenuRef.current
+          if (el && event.target && el.contains(event.target)) return
+          setImgMenuOpen(false)
+        }
+        document.addEventListener('pointerdown', onDown, true)
+        return function () { document.removeEventListener('pointerdown', onDown, true) }
+      }, [imgMenuOpen])
+
+      function pickImageFile() {
+        setImgMenuOpen(false)
+        closeAc(null)
+        if (fileRef.current) {
+          try { fileRef.current.click() } catch (error) {}
+        }
+      }
+
+      function pasteClipboardImage() {
+        setImgMenuOpen(false)
+        closeAc(null)
+        handlers.onPasteClipboard(win.id)
+      }
 
       React.useEffect(function () {
         return function () {
@@ -940,13 +1103,63 @@ window.__ModuleLoader__.load({
                     )
                   })
                 ) : null,
+                images.length > 0 ? h('div', { className: 'dw-attachbar', 'aria-label': '待发送图片' },
+                  images.map(function (img) {
+                    return h('div', { key: img.id, className: 'dw-attach-item' },
+                      h('img', { className: 'dw-attach-thumb', src: img.dataUrl, alt: img.name || '图片', title: img.name || '图片' }),
+                      h('button', {
+                        type: 'button',
+                        className: 'dw-attach-x',
+                        title: '移除这张图片',
+                        'aria-label': '移除图片',
+                        onClick: function () { handlers.onRemoveImage(win.id, img.id) },
+                      }, h(Icon, { name: 'close', size: 9 }))
+                    )
+                  })
+                ) : null,
                 h('div', { className: 'dw-compose' },
+                  h('span', { ref: imgMenuRef, style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' } },
+                    h('button', {
+                      type: 'button',
+                      className: 'dw-imgbtn',
+                      title: '添加图片（也可以直接在输入框 Ctrl+V / ⌘V 粘贴）',
+                      'aria-label': '添加图片',
+                      'aria-expanded': imgMenuOpen ? 'true' : 'false',
+                      disabled: ui.sending === true || win.status === 'running',
+                      onClick: function () { closeAc(null); setImgMenuOpen(function (v) { return !v }) },
+                    }, h(Icon, { name: 'image', size: 15 })),
+                    imgMenuOpen ? h('div', { className: 'dw-imgmenu', role: 'menu', 'aria-label': '添加图片' },
+                      h('button', { type: 'button', role: 'menuitem', className: 'dw-imgmenu-item', onClick: pasteClipboardImage },
+                        h(Icon, { name: 'clipboard', size: 13 }), '粘贴剪贴板图片'),
+                      h('button', { type: 'button', role: 'menuitem', className: 'dw-imgmenu-item', onClick: pickImageFile },
+                        h(Icon, { name: 'file', size: 13 }), '选择图片文件')
+                    ) : null
+                  ),
+                  h('input', {
+                    ref: fileRef,
+                    type: 'file',
+                    accept: IMAGE_ACCEPT,
+                    multiple: true,
+                    style: { display: 'none' },
+                    onChange: function (event) {
+                      var files = event.target.files
+                      if (files && files.length > 0) handlers.onAddImageFiles(win.id, Array.prototype.slice.call(files))
+                      try { event.target.value = '' } catch (error) {}
+                    },
+                  }),
                   h('textarea', {
                     ref: taRef,
                     className: 'dw-input',
                     rows: 1,
                     value: draft,
-                    placeholder: '问点什么…（@ 文件，/ 技能）',
+                    placeholder: '问点什么…（@ 文件，/ 技能，可粘贴图片）',
+                    onPaste: function (event) {
+                      var files = getPastedImageFiles(event)
+                      if (files.length === 0) return
+                      event.preventDefault()
+                      closeAc(null)
+                      handlers.onAddImageFiles(win.id, files)
+                    },
                     onChange: function (event) {
                       var val = event.target.value
                       handlers.onDraftChange(win.id, val)
@@ -997,7 +1210,7 @@ window.__ModuleLoader__.load({
                   }, h(Icon, { name: 'stop', size: 12 })) : null,
                   h('button', {
                     type: 'button', className: 'dw-sendbtn', title: '发送', 'aria-label': '发送',
-                    disabled: !draft.trim() || ui.sending === true || win.status === 'running',
+                    disabled: (!draft.trim() && images.length === 0) || ui.sending === true || win.status === 'running',
                     onClick: function () { closeAc(null); handlers.onSend(win.id) },
                   }, h(Icon, { name: 'send', size: 14 }))
                 )
@@ -1059,6 +1272,9 @@ window.__ModuleLoader__.load({
       var draftsPair = React.useState({})
       var drafts = draftsPair[0]
       var setDrafts = draftsPair[1]
+      var imagesPair = React.useState({})
+      var imagesByTab = imagesPair[0]
+      var setImagesByTab = imagesPair[1]
       var uiPair = React.useState({})
       var ui = uiPair[0]
       var setUi = uiPair[1]
@@ -1085,6 +1301,8 @@ window.__ModuleLoader__.load({
       uiRef.current = ui
       var draftsRef = React.useRef({})
       draftsRef.current = drafts
+      var imagesRef = React.useRef({})
+      imagesRef.current = imagesByTab
       var winUiRef = React.useRef({})
       winUiRef.current = winUi
       var dragRef = React.useRef(null)
@@ -1361,6 +1579,12 @@ window.__ModuleLoader__.load({
             delete out[id]
             return out
           })
+          var nextImages = Object.assign({}, imagesRef.current)
+          if (id in nextImages) {
+            delete nextImages[id]
+            imagesRef.current = nextImages
+            setImagesByTab(nextImages)
+          }
         }).catch(function (error) {
           notify(messageOf(error), 'error')
         })
@@ -1377,6 +1601,107 @@ window.__ModuleLoader__.load({
         })
       }
 
+      function addImageFiles(id, files) {
+        var win = findTab(id)
+        if (!win) return
+        var currentUi = uiRef.current[id] || {}
+        if (currentUi.sending || win.status === 'running') {
+          flash(id, '等这一轮回复结束后再加图片', 'info')
+          return
+        }
+        var list = Array.prototype.slice.call(files || []).filter(function (file) {
+          return file && typeof file.type === 'string' && file.type.indexOf('image/') === 0
+        })
+        if (list.length === 0) {
+          flash(id, '只支持 PNG / JPEG / WebP / GIF 图片', 'info')
+          return
+        }
+        Promise.all(list.map(function (file) {
+          return readImageFile(file).then(function (item) { return { ok: true, item: item } }, function (error) { return { ok: false, message: messageOf(error) } })
+        })).then(function (results) {
+          if (!aliveRef.current) return
+          var latest = imagesRef.current[id] || []
+          var totalBytes = latest.reduce(function (sum, item) { return sum + (item.size || 0) }, 0)
+          var accepted = []
+          var skipped = 0
+          var reasons = {}
+          results.forEach(function (result) {
+            if (!result.ok) { skipped++; reasons[result.message] = true; return }
+            var item = result.item
+            if (latest.length + accepted.length >= MAX_IMAGES) { skipped++; reasons['最多 ' + MAX_IMAGES + ' 张图片'] = true; return }
+            if (totalBytes + item.size > MAX_TOTAL_IMAGE_BYTES) { skipped++; reasons['图片总大小超过 ' + Math.round(MAX_TOTAL_IMAGE_BYTES / 1024 / 1024) + 'MB'] = true; return }
+            totalBytes += item.size
+            accepted.push(item)
+          })
+          if (accepted.length > 0) {
+            var nextImages = Object.assign({}, imagesRef.current)
+            nextImages[id] = (nextImages[id] || []).concat(accepted).slice(0, MAX_IMAGES)
+            imagesRef.current = nextImages
+            setImagesByTab(nextImages)
+          }
+          if (skipped > 0) {
+            var detail = Object.keys(reasons).join('；')
+            flash(id, '有 ' + skipped + ' 张图片未添加' + (detail ? '：' + detail : ''), 'info')
+          }
+        })
+      }
+
+      function removeImage(id, imageId) {
+        var current = imagesRef.current[id] || []
+        if (current.length === 0) return
+        var nextImages = Object.assign({}, imagesRef.current)
+        nextImages[id] = current.filter(function (item) { return item.id !== imageId })
+        imagesRef.current = nextImages
+        setImagesByTab(nextImages)
+      }
+
+      function pasteClipboardImage(id) {
+        var win = findTab(id)
+        if (!win) return
+        var currentUi = uiRef.current[id] || {}
+        if (currentUi.sending || win.status === 'running') {
+          flash(id, '等这一轮回复结束后再加图片', 'info')
+          return
+        }
+        var nav = typeof navigator !== 'undefined' ? navigator : null
+        if (!nav || !nav.clipboard || typeof nav.clipboard.read !== 'function') {
+          flash(id, '当前环境不支持直接读剪贴板，请点输入框后按 Ctrl+V / ⌘V，或选「选择图片文件」', 'info')
+          return
+        }
+        nav.clipboard.read().then(function (items) {
+          var pending = []
+          for (var i = 0; i < items.length; i++) {
+            var item = items[i]
+            var types = Array.prototype.slice.call(item.types || [])
+            var picked = ''
+            for (var j = 0; j < types.length; j++) {
+              if (normalizeImageType(types[j])) { picked = types[j]; break }
+            }
+            if (!picked) continue
+            pending.push(item.getType(picked))
+          }
+          return Promise.all(pending)
+        }).then(function (blobs) {
+          if (!aliveRef.current) return
+          if (!blobs || blobs.length === 0) {
+            flash(id, '剪贴板里没有图片', 'info')
+            return
+          }
+          var files = blobs.map(function (blob, index) {
+            var name = '粘贴图片 ' + (index + 1) + '.' + extensionOf(blob.type)
+            try {
+              return new File([blob], name, { type: normalizeImageType(blob.type) })
+            } catch (error) {
+              try { blob.name = name } catch (e) {}
+              return blob
+            }
+          })
+          addImageFiles(id, files)
+        }).catch(function () {
+          if (aliveRef.current) flash(id, '读取剪贴板失败，请直接在输入框按 Ctrl+V / ⌘V，或选「选择图片文件」', 'info')
+        })
+      }
+
       function sendMessage(id) {
         var win = findTab(id)
         if (!win) return
@@ -1384,10 +1709,14 @@ window.__ModuleLoader__.load({
         if (currentUi.sending) return
         var draftText = draftsRef.current[id] || ''
         var text = draftText.trim()
-        if (!text) return
+        var pendingImages = (imagesRef.current[id] || []).slice()
+        if (!text && pendingImages.length === 0) return
         if (win.status === 'running') return
         updateUi(id, { sending: true, menuOpen: false })
-        apiCall('send', { id: id, text: text, mainSessionId: getMainSessionId() }).then(function (value) {
+        var imagesPayload = pendingImages.map(function (item) {
+          return { mediaType: item.mediaType, data: item.data, name: item.name }
+        })
+        apiCall('send', { id: id, text: text, mainSessionId: getMainSessionId(), images: imagesPayload }).then(function (value) {
           if (!aliveRef.current) return
           applyFromPage(value)
           setDrafts(function (prev) {
@@ -1396,6 +1725,12 @@ window.__ModuleLoader__.load({
             out[id] = ''
             return out
           })
+          var nextImages = Object.assign({}, imagesRef.current)
+          if (nextImages[id] && nextImages[id].length > 0) {
+            delete nextImages[id]
+            imagesRef.current = nextImages
+            setImagesByTab(nextImages)
+          }
         }).catch(function (error) {
           if (aliveRef.current) flash(id, messageOf(error), 'error')
         }).finally(function () {
@@ -1566,6 +1901,12 @@ window.__ModuleLoader__.load({
             delete out[id]
             return out
           })
+          var nextImages = Object.assign({}, imagesRef.current)
+          if (id in nextImages) {
+            delete nextImages[id]
+            imagesRef.current = nextImages
+            setImagesByTab(nextImages)
+          }
         }).catch(function (error) {
           flashRoot('丢弃失败：' + messageOf(error))
         })
@@ -1623,6 +1964,9 @@ window.__ModuleLoader__.load({
             return out
           })
         },
+        onAddImageFiles: addImageFiles,
+        onRemoveImage: removeImage,
+        onPasteClipboard: pasteClipboardImage,
         onSend: sendMessage,
         onStop: stopMessage,
         onCollapse: collapseWindow,
@@ -1677,6 +2021,7 @@ window.__ModuleLoader__.load({
           drafts: state.drafts,
           activeId: state.activeId,
           draft: activeTab ? (drafts[activeTab.id] || '') : '',
+          images: activeTab ? (imagesByTab[activeTab.id] || []) : [],
           ui: mergedUi,
           catalog: catalog,
           viewport: viewport,
