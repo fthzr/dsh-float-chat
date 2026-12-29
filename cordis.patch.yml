@@ -1,0 +1,6 @@
+# dsh-draft-window bundle patch: mount the host + client plugin in this profile.
+# The row name resolves from the profile's own node_modules where the
+# local plugin was linked.
+- insert:
+    - id: draft-window
+      name: dsh-draft-window
