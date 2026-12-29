@@ -34,7 +34,26 @@ DeepSeek Harness（DSH）本地插件：在主界面之上提供一个可拖拽�
 
 ## 安装
 
-本插件通过 DSH profile 的 bundle 机制挂载。仓库名是 `dsh-float-chat`，包名仍为 `dsh-draft-window`。
+本插件通过 DSH profile 的 bundle 机制挂载。npm 包名是 `dsh-draft-window`（[npmjs.com/package/dsh-draft-window](https://www.npmjs.com/package/dsh-draft-window)），仓库名是 `dsh-float-chat`。
+
+### 方式一：从 npm 安装（推荐）
+
+在 DeepSeek Harness 应用内安装（DSH Desktop 与 `dsh web` 通用）：
+
+1. 打开 **Plugins**（插件）页面，点 **Add plugin**（添加插件）。
+2. 输入包名 `dsh-draft-window`，点 **Install**。
+3. 点 **Enable now**（立即启用）。
+4. 如果首次安装后侧栏还没出现按钮，重启 DeepSeek Harness 一次。
+
+命令行安装（适用于非桌面 profile，把 `web` 换成你的 profile 名）：
+
+```bash
+dsh plugin --profile web add dsh-draft-window@0.1.1
+```
+
+然后重启 DSH。刚发布 24 小时内 pnpm 的冷却策略可能跳过新版本，建议带上 `@0.1.1` 这样的版本号。
+
+### 方式二：从源码安装（link）
 
 1. 把仓库放到固定目录，例如 `~/dsh-plugins/dsh-float-chat`：
 
