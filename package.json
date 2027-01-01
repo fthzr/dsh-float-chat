@@ -1,6 +1,6 @@
 {
   "name": "dsh-draft-window",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "main": "./index.js",
   "description": "悬浮草稿窗：在主界面之上开几个轻量小窗，随手问点小问题，可拖拽/缩放、切换模型、插入主输入框。",
