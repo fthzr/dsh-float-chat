@@ -6,6 +6,16 @@ window.__ModuleLoader__.load({
     var React = require('react')
     var h = React.createElement
 
+    // Shared markdown renderer from the host app (KaTeX math, code blocks, tables).
+    // Resolved once at load time; if the host ever changes its module layout the window falls back to plain text.
+    var markdownModule = null
+    try {
+      var primitivesModule = require('@deepseek-ai/dsh-client-ui-primitives/client')
+      markdownModule = primitivesModule && primitivesModule.MarkdownText ? primitivesModule.MarkdownText : null
+    } catch (error) {
+      markdownModule = null
+    }
+
     var ROUTE = '/plugins/draft-window/api'
     var PROMPT_MAX_HEIGHT = 150
     var FONT_MIN = 11
@@ -358,6 +368,14 @@ window.__ModuleLoader__.load({
       '.dw-msg-imgfail{font-size:11px;color:var(--dw-sub);}',
       '.dw-msg-assistant{align-self:stretch;position:relative;}',
       '.dw-msg-text{white-space:pre-wrap;word-break:break-word;line-height:1.62;padding:0 2px;}',
+      '.dw-msg-md{min-width:0;--dsw-font-markdown-base:calc(13px * var(--dw-fs,1)) / calc(21px * var(--dw-fs,1)) -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}',
+      '.dw-msg-md > div > :first-child{margin-top:0;}',
+      '.dw-msg-md > div > :last-child{margin-bottom:0;}',
+      '.dw-msg-md > div > p{margin:9px 0;}',
+      '.dw-msg-md .katex-display{overflow-x:auto;overflow-y:hidden;}',
+      '.dw-activity{align-self:stretch;display:flex;align-items:center;gap:7px;padding:1px 2px;color:var(--dw-sub);font-size:11.5px;line-height:1.5;}',
+      '.dw-activity-text{font-weight:500;color:var(--dw-fg);}',
+      '.dw-activity-time{font-variant-numeric:tabular-nums;opacity:.85;}',
       '.dw-cursor{display:inline-block;width:7px;height:14px;background:var(--dw-accent);margin-left:2px;vertical-align:-2px;animation:dw-blink 1s steps(2,start) infinite;}',
       '@keyframes dw-blink{to{visibility:hidden}}',
       '.dw-msg-actions{display:flex;gap:6px;margin-top:4px;opacity:.65;transition:opacity .12s;flex-wrap:wrap;}',
@@ -507,13 +525,65 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    function getMarkdownText() {
+      if (markdownModule) return markdownModule
+      try {
+        var mod = require('@deepseek-ai/dsh-client-ui-primitives/client')
+        markdownModule = mod && mod.MarkdownText ? mod.MarkdownText : null
+      } catch (error) {}
+      return markdownModule
+    }
+
+    var MD_LABELS = {
+      code: {
+        copyLabel: '复制',
+        copiedLabel: '已复制',
+        toolbarLabels: { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '取消换行' },
+      },
+      footnotes: '脚注',
+    }
+
+    function RichText(props) {
+      var MarkdownText = getMarkdownText()
+      var streaming = props.streaming === true
+      if (MarkdownText) {
+        return h('div', { className: 'dw-msg-md' },
+          h(MarkdownText, { text: props.text || '', streaming: streaming, labels: MD_LABELS })
+        )
+      }
+      return h('div', { className: 'dw-msg-text' }, props.text, streaming ? h('span', { className: 'dw-cursor' }) : null)
+    }
+
+    function activityText(activity) {
+      var kind = activity && activity.kind
+      if (kind === 'tool') return '正在调用工具：' + ((activity && activity.name) || '工具')
+      if (kind === 'writing') return '正在回答…'
+      return '思考中…'
+    }
+
+    function useActivityClock(running) {
+      var pair = React.useState(0)
+      var setTick = pair[1]
+      React.useEffect(function () {
+        if (!running) return undefined
+        var timer = setInterval(function () { setTick(function (n) { return n + 1 }) }, 1000)
+        return function () { clearInterval(timer) }
+      }, [running])
+      return Date.now()
+    }
+
     function MessageList(props) {
       var win = props.win
       var listRef = React.useRef(null)
       var items = win.items || []
       var streamText = win.streamText || ''
       var last = items.length ? items[items.length - 1] : null
-      var signature = items.length + '|' + (last ? (last.id || '') : '') + '|' + (last && last.text ? last.text.length : 0) + '|' + streamText.length + '|' + (win.status || '')
+      var running = win.status === 'running'
+      var activity = win.activity || null
+      var now = useActivityClock(running)
+      var since = activity && typeof activity.since === 'number' ? activity.since : 0
+      var elapsed = running && since ? Math.max(0, Math.floor((now - since) / 1000)) : 0
+      var signature = items.length + '|' + (last ? (last.id || '') : '') + '|' + (last && last.text ? last.text.length : 0) + '|' + streamText.length + '|' + (win.status || '') + '|' + (activity ? (activity.kind || '') + ':' + (activity.name || '') : '')
 
       React.useEffect(function () {
         var el = listRef.current
@@ -548,7 +618,7 @@ window.__ModuleLoader__.load({
           ))
         } else if (item.kind === 'assistant') {
           children.push(h('div', { key: item.id || ('a' + index), className: 'dw-msg-assistant' },
-            h('div', { className: 'dw-msg-text' }, item.text),
+            h(RichText, { text: item.text }),
             h('div', { className: 'dw-msg-actions' },
               h('button', { type: 'button', className: 'dw-mini', onClick: function () { props.onCopy(item.text) } }, '复制'),
               h('button', { type: 'button', className: 'dw-mini', onClick: function () { props.onInsert(item.text) } }, '插入主输入框')
@@ -572,7 +642,15 @@ window.__ModuleLoader__.load({
 
       if (streamText) {
         children.push(h('div', { key: 'stream', className: 'dw-msg-assistant' },
-          h('div', { className: 'dw-msg-text' }, streamText, h('span', { className: 'dw-cursor' }))
+          h(RichText, { text: streamText, streaming: true })
+        ))
+      }
+
+      if (running) {
+        children.push(h('div', { key: 'activity', className: 'dw-activity' },
+          h('span', { className: 'dw-spin' }),
+          h('span', { className: 'dw-activity-text' }, activityText(activity)),
+          elapsed > 0 ? h('span', { className: 'dw-activity-time' }, elapsed + ' 秒') : null
         ))
       }
 
@@ -650,14 +728,16 @@ window.__ModuleLoader__.load({
 
       tabs.forEach(function (tab) {
         var active = tab.id === activeId
-        children.push(h('div', { key: tab.id, className: 'dw-tab' + (active ? ' dw-tab-active' : ''), title: tab.title || '草稿' },
+        var tabTip = tab.title || '草稿'
+        if (tab.status === 'running') tabTip = tabTip + ' · ' + activityText(tab.activity)
+        children.push(h('div', { key: tab.id, className: 'dw-tab' + (active ? ' dw-tab-active' : ''), title: tabTip },
           h('button', {
             type: 'button',
             className: 'dw-tab-label',
             'aria-label': '标签 ' + (tab.title || '草稿'),
             onClick: function () { props.onSelect(tab.id) },
           },
-            tab.status === 'running' ? h('span', { className: 'dw-tab-pulse' }) : null,
+            tab.status === 'running' ? h('span', { className: 'dw-tab-pulse', title: activityText(tab.activity) }) : null,
             h('span', { className: 'dw-tab-text' }, tab.title || '草稿')
           ),
           h('button', {
@@ -1010,7 +1090,7 @@ window.__ModuleLoader__.load({
           onPointerUp: endDrag,
           onPointerCancel: endDrag,
         },
-          win && win.status === 'running' ? h('span', { className: 'dw-pulse', title: '生成中' }) : null,
+          win && win.status === 'running' ? h('span', { className: 'dw-pulse', title: activityText(win.activity) }) : null,
           h('span', { className: 'dw-title', title: win && win.title }, (win && win.title) || '草稿窗'),
           win ? h('button', {
             type: 'button',

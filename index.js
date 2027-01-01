@@ -434,6 +434,7 @@ function ensureRuntime(record) {
       items: [],
       version: 0,
       stream: null,
+      activity: null,
       status: 'idle',
       error: null,
       busy: false,
@@ -466,6 +467,44 @@ function trimItems(rt) {
 function bump(rt) {
   rt.version += 1
   trimItems(rt)
+}
+
+// ---------------------------------------------------------------------------
+// live activity (what the agent is doing right now)
+// ---------------------------------------------------------------------------
+
+function setActivity(rt, kind, name) {
+  const label = typeof name === 'string' ? name.trim() : ''
+  const prev = rt.activity
+  if (prev && prev.kind === kind) {
+    const prevName = prev.name || ''
+    if (prevName === label) return false
+    if (!prevName && label) { prev.name = label; return true }
+    if (prevName && !label) return false
+  }
+  const next = { kind, since: Date.now() }
+  if (label) next.name = label
+  rt.activity = next
+  return true
+}
+
+function clearActivity(rt) {
+  if (!rt.activity) return false
+  rt.activity = null
+  return true
+}
+
+function pendingToolName(rt) {
+  for (let i = rt.items.length - 1; i >= 0; i--) {
+    const item = rt.items[i]
+    if (!item) continue
+    if (item.kind === 'tool') {
+      if (item.pending) return item.name || '工具'
+      return ''
+    }
+    if (item.kind === 'assistant' || item.kind === 'user') return ''
+  }
+  return ''
 }
 
 function pushItem(rt, item) {
@@ -1034,6 +1073,7 @@ function bindAttached(rt, handle) {
   rt.session = handle.agent.session
   rt.attached = true
   rt.status = 'idle'
+  rt.activity = null
   runtime.bySession.set(rt.session.id, rt)
   syncAgentSelection(rt, normalizeSelection(rt.rec.selection) || rt.selectionState.current)
   populateFromHistory(rt)
@@ -1095,6 +1135,7 @@ async function detachRuntime(rt, options) {
   rt.attached = false
   rt.loading = null
   rt.stream = null
+  rt.activity = null
   rt.status = 'idle'
   if (handle) {
     try { await handle.dispose() } catch (error) {
@@ -1157,11 +1198,19 @@ function applyEvent(rt, event, replay) {
       rt.items.splice(placeholder, 1)
     }
     if (Array.isArray(message.content)) {
+      let toolName = ''
       for (const block of message.content) {
         if (block && block.type === 'tool-call' && block.id) {
+          toolName = block.name || '工具'
           pushItem(rt, { kind: 'tool', id: 'tool:' + block.id, name: block.name || '工具', text: '', pending: true })
         }
       }
+      if (!replay) {
+        if (toolName) setActivity(rt, 'tool', toolName)
+        else setActivity(rt, 'thinking')
+      }
+    } else if (!replay) {
+      setActivity(rt, 'thinking')
     }
     return
   }
@@ -1182,6 +1231,11 @@ function applyEvent(rt, event, replay) {
     }
     if (index >= 0) rt.items[index] = item
     else pushItem(rt, item)
+    if (!replay) {
+      const pending = pendingToolName(rt)
+      if (pending) setActivity(rt, 'tool', pending)
+      else setActivity(rt, 'thinking')
+    }
     return
   }
   if (type === 'turn/end') {
@@ -1205,6 +1259,7 @@ function applyEvent(rt, event, replay) {
     }
     if (notice) pushItem(rt, { kind: 'notice', id: 'notice:' + seq, text: truncate(notice, 1000), level })
     rt.stream = null
+    clearActivity(rt)
     return
   }
 }
@@ -1218,6 +1273,7 @@ function populateFromHistory(rt) {
   }
   rt.items = []
   rt.stream = null
+  rt.activity = null
   const previous = rt.replaying
   rt.replaying = true
   try {
@@ -1254,6 +1310,7 @@ function onAssistantStream(payload) {
   if (!rt || !rt.attached) return
   if (frame.type === 'start') {
     rt.stream = { attemptId: frame.attemptId, text: '' }
+    setActivity(rt, 'thinking')
     bump(rt)
     return
   }
@@ -1262,7 +1319,23 @@ function onAssistantStream(payload) {
     const chunk = frame.chunk
     if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
       rt.stream.text = truncate(rt.stream.text + chunk.text, MAX_TEXT)
+      setActivity(rt, 'writing')
       bump(rt)
+      return
+    }
+    if (chunk && chunk.type === 'reasoning-delta') {
+      if (setActivity(rt, 'thinking')) bump(rt)
+      return
+    }
+    if (chunk && chunk.type === 'tool-call-delta') {
+      const prevName = rt.activity && rt.activity.kind === 'tool' ? rt.activity.name : ''
+      const name = chunk.name && typeof chunk.name === 'string' ? chunk.name : prevName
+      if (setActivity(rt, 'tool', name || '')) bump(rt)
+      return
+    }
+    if (chunk && chunk.type === 'block-start' && chunk.blockType === 'tool-call') {
+      if (setActivity(rt, 'tool', '')) bump(rt)
+      return
     }
     return
   }
@@ -1282,7 +1355,12 @@ function onAgentStatus(payload) {
   const rt = runtime.bySession.get(sessionId)
   if (!rt || !rt.attached) return
   rt.status = status
-  if (status === 'idle') rt.stream = null
+  if (status === 'idle') {
+    rt.stream = null
+    clearActivity(rt)
+  } else if (!rt.activity) {
+    setActivity(rt, 'thinking')
+  }
   bump(rt)
 }
 
@@ -1324,6 +1402,9 @@ function tabPayload(record, rt, full) {
     attached: rt ? rt.attached === true : false,
     version: rt ? rt.version : 0,
     busy: rt ? rt.busy === true : false,
+    activity: rt && rt.activity
+      ? { kind: rt.activity.kind, name: rt.activity.name || '', since: rt.activity.since }
+      : null,
     items: [],
     streamText: '',
   }
@@ -1643,6 +1724,7 @@ async function sendMessage(record, rt, body) {
       source: { kind: 'user', rpcId: randomUUID() },
     }
     rt.agent.followup(message)
+    setActivity(rt, 'thinking')
     rt.error = null
     bump(rt)
     return pageState()
